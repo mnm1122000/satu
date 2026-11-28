@@ -1,6 +1,6 @@
 // SATU! — app: screens, host loop, client flow, dealing & card animations.
 import { Game, COLORS, COLOR_NAME, MIN_PLAYERS, MAX_PLAYERS, TARGETS, HAND_SIZES, WINNERS, CATCH_GRACE, canPlay, cardName } from './engine.js?v=5';
-import * as net from './net.js?v=7';
+import * as net from './net.js?v=8';
 import { sfx, vibrate } from './sfx.js?v=5';
 
 // ======================================================================
