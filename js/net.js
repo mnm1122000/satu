@@ -67,6 +67,10 @@ export async function unseal(key, { iv, ct }) {
 // and sees everyone. Indexes in BROKERS must never change order (they go into invite links and
 // saved games), so new brokers are only ever appended.
 const RELAY = /\/(av|rv|gh)\/[^/]+$/; // player-to-player topics the host copies between brokers
+// Photos are heavy: players send and receive them on their main broker only, and the host copies
+// a photo to the other brokers only when it is new. (Sending every photo on every broker to every
+// phone flooded the public brokers when several people changed photos at once.)
+const HEAVY = /\/av\/(\+|[^/]+)$/;
 
 function openClient(idx, timeoutMs) {
   return new Promise((resolve, reject) => {
@@ -112,8 +116,9 @@ export class Bus {
     if (!this.client) { this.client = c; this.brokerIdx = idx; }
     c.on('message', (t, payload, pkt) => this.onMessage(idx, t, payload, pkt));
     for (const ev of ['reconnect', 'offline', 'close', 'connect']) c.on(ev, () => this.emitStatus());
-    for (const t of this.subs) c.subscribe(t, { qos: 1 });
-    for (const [t, p] of this.retained) c.publish(t, p, { qos: 1, retain: true });
+    const main = c === this.client;
+    for (const t of this.subs) if (main || this.bridge || !HEAVY.test(t)) c.subscribe(t, { qos: 1 });
+    for (const [t, p] of this.retained) if (main || this.bridge || !HEAVY.test(t)) c.publish(t, p, { qos: 1, retain: true });
     this.emitStatus();
     return idx;
   }
@@ -181,9 +186,13 @@ export class Bus {
       this.seen.set(key, { idx, t: now });
       if (this.seen.size > 400) for (const [k, v] of this.seen) if (now - v.t > 8000) this.seen.delete(k);
       if (this.bridge && RELAY.test(t)) {
-        const retain = !!(pkt && pkt.retain) || /\/av\/[^/]+$/.test(t); // photos are always retained (brokers clear the flag on live delivery)
-        if (retain) { if (str) this.retained.set(t, str); else this.retained.delete(t); }
-        for (const [i, c] of this.clients) if (i !== idx) c.publish(t, str, { qos: retain ? 1 : 0, retain });
+        const retain = !!(pkt && pkt.retain) || HEAVY.test(t); // photos are always retained (brokers clear the flag on live delivery)
+        let copy = true;
+        if (retain) {
+          copy = str ? this.retained.get(t) !== str : this.retained.has(t); // only copy a photo that changed
+          if (str) this.retained.set(t, str); else this.retained.delete(t);
+        }
+        if (copy) for (const [i, c] of this.clients) if (i !== idx) c.publish(t, str, { qos: retain ? 1 : 0, retain });
       }
     }
     this.dispatch(t, str);
@@ -198,9 +207,15 @@ export class Bus {
     }
   }
 
+  // the clients a topic goes through: everything for the host; photos only on a player's main broker
+  via(full) {
+    if (this.bridge || !HEAVY.test(full) || !this.client) return [...this.clients.values()];
+    return [this.client];
+  }
+
   subscribeRaw(full) {
     this.subs.add(full);
-    const acks = [...this.clients.values()].map((c) => new Promise((res) => {
+    const acks = this.via(full).map((c) => new Promise((res) => {
       const tm = setTimeout(res, 4000);
       try { c.subscribe(full, { qos: 1 }, () => { clearTimeout(tm); res(); }); } catch (_) { clearTimeout(tm); res(); }
     }));
@@ -221,7 +236,9 @@ export class Bus {
     const t = this.topic(sub);
     const payload = obj == null ? '' : JSON.stringify(obj);
     if (retain) { if (payload) this.retained.set(t, payload); else this.retained.delete(t); }
-    for (const c of this.clients.values()) c.publish(t, payload, { qos, retain });
+    if (HEAVY.test(t) && retain && this.lastSent === t + '\n' + payload) return; // same photo again: nothing to send
+    if (HEAVY.test(t)) this.lastSent = t + '\n' + payload;
+    for (const c of this.via(t)) c.publish(t, payload, { qos, retain });
     if (this.multi) { // deliver our own copy once, drop the echoes from every broker
       this.seen.set(t + '\n' + payload, { idx: -1, t: Date.now() });
       setTimeout(() => this.dispatch(t, payload), 0);

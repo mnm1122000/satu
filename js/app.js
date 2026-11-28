@@ -1,6 +1,6 @@
 // SATU! — app: screens, host loop, client flow, dealing & card animations.
 import { Game, COLORS, COLOR_NAME, MIN_PLAYERS, MAX_PLAYERS, TARGETS, HAND_SIZES, WINNERS, CATCH_GRACE, canPlay, cardName } from './engine.js?v=5';
-import * as net from './net.js?v=8';
+import * as net from './net.js?v=9';
 import { sfx, vibrate } from './sfx.js?v=5';
 
 // ======================================================================
@@ -108,6 +108,8 @@ function publishPhoto() {
   App.bus.publish('av/' + App.me, App.profile.photo ? { img: App.profile.photo } : null, { retain: true });
 }
 function onAvatar(data, id) {
+  if (data && data.img === App.avatars[id]) return; // same photo again (another broker / reconnect): nothing to redraw
+  if (!data && !(id in App.avatars)) return;
   if (data && typeof data.img === 'string' && data.img.startsWith('data:image/') && data.img.length < 60000) App.avatars[id] = data.img;
   else if (!data) delete App.avatars[id];
   else return;
